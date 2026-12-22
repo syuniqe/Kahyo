@@ -30,19 +30,30 @@ function friendly(status, data) {
   return raw || 'Something went wrong with your account. Try again.';
 }
 
+// When Supabase itself is down or paused (a free project pauses after a quiet week),
+// Cloudflare answers 52x/530 ("error code: 1016") or the request fails outright.
+// People should see a plain sentence, not that code.
+const ASLEEP = 'Kāhyo accounts are not reachable right now. Your Journeys are safe. Please try again in a few minutes.';
+
 async function supa(env, path, { method = 'GET', token, body, headers = {} } = {}) {
-  const res = await fetch(env.SUPABASE_URL.replace(/\/$/, '') + path, {
-    method,
-    headers: {
-      // Works with the new publishable key (sb_publishable_…) and the older anon key:
-      // the key goes in apikey; Authorization only carries a signed-in person's token.
-      apikey: env.SUPABASE_ANON_KEY,
-      ...(token ? { Authorization: 'Bearer ' + token } : {}),
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...headers,
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(env.SUPABASE_URL.replace(/\/$/, '') + path, {
+      method,
+      headers: {
+        // Works with the new publishable key (sb_publishable_…) and the older anon key:
+        // the key goes in apikey; Authorization only carries a signed-in person's token.
+        apikey: env.SUPABASE_ANON_KEY,
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...headers,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw fail(ASLEEP, 503);
+  }
+  if (res.status === 530 || res.status === 540 || (res.status >= 520 && res.status <= 527) || res.status === 502 || res.status === 504) throw fail(ASLEEP, 503);
   const text = await res.text();
   let data = null;
   try {
@@ -193,5 +204,26 @@ export async function journeys(body, request, env) {
     }
     default:
       throw fail('Unknown Journey call.', 400);
+  }
+}
+
+// Keeps the free Supabase project from pausing: Supabase pauses a free project after
+// about a week without database requests. Called by the Worker's cron (wrangler.jsonc).
+// Runs one tiny query as the public role: public.keepalive() from supabase/keepalive.sql,
+// or, before that file has been run, a read of journeys that row level security refuses
+// (Postgres still has to answer it, which is the activity Supabase counts).
+export async function keepalive(env) {
+  if (!configured(env)) return { ok: false, why: 'not configured' };
+  try {
+    const at = await supa(env, '/rest/v1/rpc/keepalive', { method: 'POST', body: {} });
+    return { ok: true, via: 'rpc', at };
+  } catch (e) {
+    if (e.status === 503) return { ok: false, why: e.message };
+  }
+  try {
+    const res = await fetch(env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/journeys?select=id&limit=1', { headers: { apikey: env.SUPABASE_ANON_KEY } });
+    return { ok: res.status < 500, via: 'journeys', status: res.status };
+  } catch (e) {
+    return { ok: false, why: String(e && e.message) };
   }
 }

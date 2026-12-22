@@ -5,12 +5,13 @@
 //   POST /api/ai      { task, data, nsmm?, provider, model, baseUrl } + header X-Kahyo-Key → { result, model }
 //   POST /api/account { op: 'config' | 'signup' | 'login' | ... }  accounts (beta, see accounts.js)
 //   POST /api/journeys { op: 'list' | 'get' | 'put' | 'delete' }  Journeys saved to the account
+//   cron every 6 hours → keepalive(): one tiny Supabase query so the free project never pauses
 // `nsmm` names the Journey's model (wordwalk when left out); `model` is the AI model.
 // Everything else is the static app in dist/. See README.md in this folder.
 
 import { getModel, publicModels } from './models/index.js';
 import { runTask } from './ai.js';
-import { account, journeys, configured } from './accounts.js';
+import { account, journeys, configured, keepalive } from './accounts.js';
 
 const MAX_BODY = 4 * 1024 * 1024;
 
@@ -87,5 +88,11 @@ export default {
       }
     }
     return env.ASSETS.fetch(request);
+  },
+
+  // Cron (wrangler.jsonc "triggers"): a small database request every 6 hours so the
+  // free Supabase project never looks idle and pauses. Results show in Workers logs.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(keepalive(env).then((r) => console.log('keepalive', JSON.stringify(r))));
   },
 };
